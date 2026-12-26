@@ -166,7 +166,7 @@ const vertexShader = `
     q += side * 0.55 * sin(go * 3.14159);
     float crest = -stem + (clock - ${WAKE_AT.toFixed(1)}) * 2.1;
     float wake = exp(-pow((p.y - crest) * 1.5, 2.0)) * landing * smoothstep(3.2, 0.6, crest);
-    q += (from + side) * wake * 0.022;
+    q += (from + side) * wake * 0.004;
     vec4 pos = modelViewMatrix * vec4(q, 1.0);
     gl_Position = projectionMatrix * pos;
 
