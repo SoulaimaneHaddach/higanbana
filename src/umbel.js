@@ -37,6 +37,7 @@ export class Umbel {
         phase: rnd() * 6.28,
         length: 1.2 + vary(0.08),
         inner: j % 2,
+        turn: ((j % 2) * 3 + ((j * 2 + i) % 3)) / 5,
       })),
       stamens: Array.from({ length: 7 }, (_, j) => ({
         angle: (j / 6) * Math.PI * 2 + vary(0.25),
@@ -106,8 +107,9 @@ export class Umbel {
   write(bloom) {
     if (this.stem) this.writeStem();
     for (const f of this.florets) {
-      const open = smoothstep(clamp(bloom * 1.45 - f.delay * 0.45, 0, 1), 0, 1);
-      this.writeFloret(f, open);
+      const since = bloom * 2 - f.delay * 0.45;
+      const open = smoothstep(clamp((since - 0.15) / 1.4, 0, 1), 0, 1);
+      this.writeFloret(f, open, since);
     }
     this.writeBracts(bloom);
   }
@@ -122,7 +124,7 @@ export class Umbel {
     this.grid(first, 5, ROUND, true, 'stem');
   }
 
-  writeFloret(f, open) {
+  writeFloret(f, open, since) {
     const rise = lerp(1.3, f.rise, smoothstep(open, 0, 0.75));
     axis.set(Math.cos(f.azimuth) * Math.cos(rise), Math.sin(rise), Math.sin(f.azimuth) * Math.cos(rise));
     e1.set(-Math.sin(f.azimuth), 0, Math.cos(f.azimuth));
@@ -139,7 +141,7 @@ export class Umbel {
     this.grid(first, 5, ROUND, true, 'stalk', f.index);
     base.copy(axis).multiplyScalar(stalk);
 
-    for (const t of f.tepals) this.writeTepal(t, f, open);
+    for (const t of f.tepals) this.writeTepal(t, f, smoothstep(clamp(since - t.turn * 0.55, 0, 1), 0, 1));
     for (const s of f.stamens) this.writeStamen(s, f, open);
   }
 
@@ -240,7 +242,7 @@ export class Umbel {
           r += (Math.sin(a) * 0.62) / 8;
           y += (Math.cos(a) * 0.62) / 8;
         }
-        const half = 0.13 * (1 - s ** 1.6) + 0.004;
+        const half = 0.13 * Math.min(1, 0.5 + s * 2.4) * (1 - s ** 1.6) + 0.004;
         for (let j = 0; j <= 2; j++) {
           const u = j - 1;
           v.set(0, y, 0).addScaledVector(radial, r - Math.abs(u) * half * 0.5).addScaledVector(binormal, u * half);
