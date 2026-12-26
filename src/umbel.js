@@ -15,12 +15,6 @@ export function random(seed) {
   };
 }
 
-/**
- * The flower head: a ring of florets on one stem. Each floret has six narrow
- * tepals that curl right back, six long stamens and a style.
- *
- * Lengths are in tepal lengths. The origin is where the florets join the stem.
- */
 export class Umbel {
   constructor({ seed = 1, florets = 7, stem = 0 } = {}) {
     const rnd = random(seed);
@@ -44,7 +38,6 @@ export class Umbel {
         length: 1.2 + vary(0.08),
         inner: j % 2,
       })),
-      // The seventh is the style: a little longer, with no anther.
       stamens: Array.from({ length: 7 }, (_, j) => ({
         angle: (j / 6) * Math.PI * 2 + vary(0.25),
         spread: j === 6 ? 0.03 : 0.25 + vary(0.07),
@@ -87,7 +80,6 @@ export class Umbel {
     this.positions[i + 2] = p.z;
   }
 
-  // Joins `rows` rows of `cols` vertices that start at the vertex `first`.
   grid(first, rows, cols, closed, kind, floret = -1) {
     if (!this.building) return;
     this.parts.push({ first, rows, cols, closed, kind, floret });
@@ -131,7 +123,6 @@ export class Umbel {
   }
 
   writeFloret(f, open) {
-    // Buds stand together, then lean out until they face sideways.
     const rise = lerp(1.3, f.rise, smoothstep(open, 0, 0.75));
     axis.set(Math.cos(f.azimuth) * Math.cos(rise), Math.sin(rise), Math.sin(f.azimuth) * Math.cos(rise));
     e1.set(-Math.sin(f.azimuth), 0, Math.cos(f.azimuth));
@@ -167,7 +158,7 @@ export class Umbel {
 
     for (let i = 0; i <= this.along; i++) {
       const s = i / this.along;
-      const closedAngle = 0.24 * Math.cos(Math.PI * s) - 0.045; // meets in a point
+      const closedAngle = 0.24 * Math.cos(Math.PI * s) - 0.045;
       const openAngle = t.flare + t.curl * s ** 1.35;
       const a = lerp(closedAngle, openAngle, curl);
       const cos = Math.cos(a);
@@ -184,7 +175,6 @@ export class Umbel {
       const half = width * Math.max(0.02, lerp(budShape || 0, openShape, open));
       for (let j = 0; j <= this.across; j++) {
         const u = (j / this.across) * 2 - 1;
-        // Crinkled margins, only once the tepal has unrolled.
         const ripple = Math.sin(s * 30 + t.phase + u * 1.4) * Math.abs(u) * 0.036 * open * Math.sin(Math.PI * Math.min(1, s * 1.1));
         v.copy(p)
           .addScaledVector(binormal, u * half)
@@ -210,7 +200,6 @@ export class Umbel {
     p.copy(base);
     for (let i = 0; i <= this.along; i++) {
       const s = i / this.along;
-      // They leave sideways and sweep up, which gives the head its crown.
       const k = m.lift * out * s ** 1.5;
       tangent.copy(d0).multiplyScalar(1 - k);
       tangent.y += k;
@@ -221,7 +210,6 @@ export class Umbel {
     this.grid(first, this.along + 1, THIN, true, 'stamen', f.index);
 
     if (m.style) return;
-    // The anther balances across the tip of the filament.
     n1.copy(e1).addScaledVector(tangent, -e1.dot(tangent)).normalize();
     n2.crossVectors(tangent, n1);
     lean.copy(n2).multiplyScalar(Math.cos(m.phase)).addScaledVector(n1, Math.sin(m.phase)).addScaledVector(tangent, 0.3).normalize();
@@ -237,7 +225,6 @@ export class Umbel {
     this.grid(start, 6, ROUND, true, 'anther', f.index);
   }
 
-  // Two papery bracts that wrapped the buds, and hang back as they open.
   writeBracts(bloom) {
     for (let b = 0; b < 2; b++) {
       const az = b * Math.PI + 0.5;
