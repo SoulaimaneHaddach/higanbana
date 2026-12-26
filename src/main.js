@@ -29,14 +29,12 @@ controls.enablePan = false;
 controls.minDistance = 1.6;
 controls.maxDistance = 26;
 
-const umbel = new Umbel({ seed: 11, stem: STEM });
-const flower = new FlowerPoints(umbel);
+const flower = new FlowerPoints(new Umbel({ seed: 11, stem: STEM }));
 const uniforms = flower.uniforms;
 scene.add(flower.object);
 
 let clock = 0;
 let bloom = 0;
-let shaped = -1;
 let goal = 1;
 const building = () => clock < END;
 
@@ -124,11 +122,6 @@ renderer.setAnimationLoop((now) => {
 
   moveAir(dt, t);
   advance(dt);
-  if (bloom !== shaped) {
-    umbel.update(bloom);
-    flower.reshape();
-    shaped = bloom;
-  }
   controls.update();
 
   const reach = controls.getDistance();

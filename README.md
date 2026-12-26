@@ -1,6 +1,6 @@
 # higanbana
 
-A red spider lily (彼岸花, *Lycoris radiata*) that builds itself in the browser from about 260,000 dots. They stream in from far away, spiral into place and become the flower. Built with three.js; the flower is generated in code, there are no model files.
+A red spider lily (彼岸花, *Lycoris radiata*) that builds itself in the browser from about 260,000 dots. They drift in from every direction, settle into place and become the flower. Built with three.js; the flower is generated in code, there are no model files.
 
 ```bash
 npm install
