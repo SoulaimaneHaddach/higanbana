@@ -7,16 +7,17 @@ const FLIGHT = 3.2;
 const GOLDEN = 0.6180339887;
 
 const KINDS = {
-  stem: { id: 0, count: 15000, start: 0, sweep: 2.6 },
-  bract: { id: 1, count: 1600, start: 1.7, sweep: 0.8 },
-  stalk: { id: 2, count: 1000, start: 1.8, sweep: 0.8 },
-  tepal: { id: 3, count: 3800, start: 2.1, sweep: 3.2 },
-  stamen: { id: 4, count: 1300, start: 4.6, sweep: 3.6 },
-  anther: { id: 5, count: 320, start: 7.6, sweep: 0.8 },
+  stem: { id: 0, count: 15000, start: 0, sweep: 2.2 },
+  bract: { id: 1, count: 1600, start: 1.4, sweep: 0.7 },
+  stalk: { id: 2, count: 1000, start: 1.4, sweep: 0.7 },
+  tepal: { id: 3, count: 3800, start: 1.5, sweep: 1.9 },
+  stamen: { id: 4, count: 1300, start: 8.4, sweep: 3.2 },
+  anther: { id: 5, count: 320, start: 11.4, sweep: 0.8 },
 };
-export const BLOOM_AT = 4.4;
-export const BLOOM_FOR = 7.4;
-export const END = 12.8;
+export const BLOOM_AT = 7.8;
+export const BLOOM_FOR = 7.6;
+const WAKE_AT = 6.6;
+export const END = 16.4;
 
 export class FlowerPoints {
   constructor(umbel) {
@@ -156,12 +157,16 @@ const vertexShader = `
       p.xz += (push * 0.7 + 0.021 * vec2(sin(time * 2.1 + life.w), cos(time * 1.7 + life.w))) * slack;
     }
 
+    float landing = smoothstep(0.6, 1.0, fly);
     float up = hash(r + 0.11) * 2.0 - 1.0;
     float around = hash(r + 0.23) * 6.28318;
     vec3 from = vec3(sqrt(1.0 - up * up) * vec2(cos(around), sin(around)), up).xzy;
     vec3 side = normalize(cross(from, vec3(hash(r + 0.31), hash(r + 0.47), hash(r + 0.59)) - 0.5));
     vec3 q = p + from * (2.6 + 2.6 * hash(r + 0.71)) * (1.0 - go);
     q += side * 0.55 * sin(go * 3.14159);
+    float crest = -stem + (clock - ${WAKE_AT.toFixed(1)}) * 2.1;
+    float wake = exp(-pow((p.y - crest) * 1.5, 2.0)) * landing * smoothstep(3.2, 0.6, crest);
+    q += (from + side) * wake * 0.022;
     vec4 pos = modelViewMatrix * vec4(q, 1.0);
     gl_Position = projectionMatrix * pos;
 
@@ -172,14 +177,13 @@ const vertexShader = `
     float level = mix(0.28, 1.0, depth) * mix(0.10, 1.0, light * light * 0.5 + light * 0.5);
     vec3 color = paint(kind, spot.z, spot.w);
     vec3 settled = color * level * 1.8 + vec3(0.14, 0.03, 0.03) * shine * depth;
-    float landed = smoothstep(0.6, 1.0, fly);
     vec3 night = vec3(0.0024, 0.0027, 0.0030);
     settled = mix(night, settled, kind < 0.5 ? smoothstep(0.0, 0.22, spot.z) : 1.0);
-    tint = mix(color * mix(0.3, 0.9, go), settled, landed);
-    tint = mix(night, tint, smoothstep(0.0, 0.45, fly));
+    tint = mix(color * mix(0.3, 0.9, go), settled, landing);
+    tint = mix(night, tint, smoothstep(0.0, 0.45, fly)) * (1.0 + 0.9 * wake);
 
     float size = kind > 3.5 ? 0.0115 : kind > 2.5 ? 0.0155 : 0.0165;
-    size *= mix(0.45, 1.0, landed);
+    size *= mix(0.45, 1.0, landing);
     gl_PointSize = max(1.0, scale * size / -pos.z);
     if (age <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
   }`;
