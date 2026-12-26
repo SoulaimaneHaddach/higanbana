@@ -16,17 +16,17 @@ export function wordAtlas(renderer) {
   const c = canvas.getContext('2d');
   c.fillStyle = '#fff';
   c.textBaseline = 'alphabetic';
-  c.font = '600 118px Baskerville, "Hoefler Text", "Times New Roman", serif';
+  c.font = '700 130px Baskerville, "Hoefler Text", "Times New Roman", serif';
 
   let x = 0;
   let line = 0;
   const words = WORDS.map((word) => {
-    const width = Math.ceil(c.measureText(word).width) + 44;
+    const width = Math.ceil(c.measureText(word).width) + 28;
     if (x + width > WIDTH) {
       x = 0;
       line++;
     }
-    c.fillText(word, x + 22, line * LINE + 94);
+    c.fillText(word, x + 14, line * LINE + 97);
     const rect = [x / WIDTH, line / LINES, width / WIDTH, 1 / LINES];
     x += width;
     return { rect, aspect: width / LINE };

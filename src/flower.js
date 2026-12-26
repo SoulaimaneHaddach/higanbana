@@ -1,27 +1,31 @@
 import * as THREE from 'three';
-import { random } from './umbel.js';
+import { random, OPENING } from './umbel.js';
 import { wordAtlas } from './words.js';
 
-const { smootherstep } = THREE.MathUtils;
+const { clamp, lerp, smootherstep } = THREE.MathUtils;
+const ray = new THREE.Raycaster();
+const spot = new THREE.Vector3();
 const WIDTH = 256;
-const SHAPES = 56;
-const FLIGHT = 1.75;
+const SHAPES = 64;
+const FLIGHT = 1.7;
 const FLOATING = 28;
 const SHORT = 0.9;
-const RISE_AT = 5;
+const RISE_AT = 5.2;
 const RISE_FOR = 4.2;
-export const BLOOM_AT = 10.2;
-export const BLOOM_FOR = 8.6;
-const WAKE_AT = 9.3;
-export const END = BLOOM_AT + BLOOM_FOR;
+export const BLOOM_AT = 11.4;
+export const BLOOM_FOR = OPENING.total;
+const WAKE_AT = 10.5;
+export const END = BLOOM_AT + 10.8;
 
 const KINDS = {
   stem: { id: 0, rows: 15, tall: 0.035 },
   bract: { id: 1, rows: 8, tall: 0.032, length: 0.62 },
   stalk: { id: 2, rows: 10, tall: 0.033, length: 0.62 },
-  tepal: { id: 3, rows: 9, tall: 0.0215, length: 1.2 },
+  tepal: { id: 3, rows: 7, tall: 0.033, length: 1.2 },
   stamen: { id: 4, rows: 1, tall: 0.036, length: 2.4 },
   anther: { id: 5, rows: 5, tall: 0.032, length: 0.17 },
+  root: { id: 6, rows: 4, tall: 0.036, length: 1.1 },
+  hair: { id: 7, rows: 1, tall: 0.026, length: 0.36 },
 };
 
 export const heightAt = (clock, stem) => SHORT + (stem - SHORT) * smootherstep(clock, RISE_AT, RISE_AT + RISE_FOR);
@@ -32,6 +36,10 @@ export class Flower {
     const { atlas, words } = wordAtlas(renderer);
     const { places, facings } = recordShapes(umbel);
     this.stem = stem;
+    this.shapes = places.image.data;
+    this.words = words;
+    this.tips = findTips(umbel);
+    this.solid = new THREE.Mesh(umbel.geometry.clone(), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
     this.uniforms = {
       places: { value: places },
       facings: { value: facings },
@@ -40,7 +48,6 @@ export class Flower {
       time: { value: 0 },
       bloom: { value: 0 },
       rise: { value: 0 },
-      push: { value: new THREE.Vector2() },
       scale: { value: 1 },
       reach: { value: 10 },
       stem: { value: stem },
@@ -79,6 +86,59 @@ export class Flower {
     for (const { children } of [this.object, this.reflection]) children.slice(1).forEach((c) => (c.visible = clock < END));
     this.uniforms.rise.value = heightAt(clock, this.stem) - this.stem;
   }
+
+  pose() {
+    const { stem, shapes, uniforms } = this;
+    const { array } = this.solid.geometry.attributes.position;
+    const layer = shapes.length / SHAPES;
+    const k = uniforms.bloom.value * (SHAPES - 1);
+    const low = Math.floor(k);
+    const high = Math.min(SHAPES - 1, low + 1);
+    for (let i = 0, j = 0; i < array.length; i += 3, j += 4) {
+      const [x, y, z] = [0, 1, 2].map((c) => lerp(shapes[low * layer + j + c], shapes[high * layer + j + c], k - low));
+      const bent = clamp(y / stem + 1, 0, 1);
+      array[i] = x + bent * bent * (1 - bent) * 0.7;
+      array[i + 1] = y;
+      array[i + 2] = z;
+    }
+    this.solid.geometry.computeBoundingSphere();
+  }
+
+  pick(pointer, camera, slack) {
+    this.pose();
+    ray.setFromCamera(pointer, camera);
+    ray.far = Infinity;
+    const [hit] = ray.intersectObject(this.solid);
+    if (hit) return { point: hit.point, normal: hit.face.normal.clone() };
+    const { array } = this.solid.geometry.attributes.position;
+    let best = slack;
+    let point = null;
+    for (let i = 0; i < array.length; i += 3) {
+      spot.fromArray(array, i).project(camera);
+      if (spot.z > 1) continue;
+      const gap = Math.hypot((spot.x - pointer.x) * camera.aspect, spot.y - pointer.y);
+      if (gap >= best) continue;
+      best = gap;
+      point = new THREE.Vector3().fromArray(array, i);
+    }
+    return point && { point, normal: null };
+  }
+
+  clear(point, from) {
+    const way = spot.subVectors(point, from);
+    ray.far = way.length() - 0.04;
+    ray.set(from, way.normalize());
+    return !ray.intersectObject(this.solid).length;
+  }
+}
+
+function findTips(umbel) {
+  return umbel.parts
+    .filter(({ kind }) => kind === 'tepal' || kind === 'anther')
+    .map(({ kind, first, rows, cols }) => {
+      const row = kind === 'tepal' ? rows - 3 : 2;
+      return new THREE.Vector3().fromArray(umbel.positions, (first + row * cols + (cols >> 1)) * 3);
+    });
 }
 
 function writeWords(umbel, words) {
@@ -102,23 +162,32 @@ function writeWords(umbel, words) {
     const arm = part.floret < 0 ? 0 : umbel.florets[part.floret].azimuth;
     for (let row = 0; row < kind.rows; row++) {
       const line = [];
+      const gaps = [];
       let total = 0;
       while (total < length - kind.tall) {
         const word = words[Math.floor(rnd() * words.length)];
+        const gap = part.kind === 'stem' && rnd() < 0.34 ? 0.02 + 0.07 * rnd() : 0;
         line.push(word);
-        total += word.aspect * kind.tall;
+        gaps.push(gap);
+        total += word.aspect * kind.tall + gap;
       }
       let s = 0;
-      for (const word of line) {
+      for (const [i, word] of line.entries()) {
         const end = s + (word.aspect * kind.tall) / total;
         const middle = (s + end) / 2;
         grid.push(part.first, part.rows, part.cols, part.closed ? 1 : 0);
         cell.push(s, end, row / kind.rows, (row + 1) / kind.rows);
         glyph.push(...word.rect);
         const depth = (1 - middle) * stem;
-        life.push(takeOff(part.kind, middle, depth, rnd, emerges), kind.id, rnd(), arm);
-        from.push(...origin(part.kind, depth, floor, rnd), 0);
-        s = end;
+        const edge = Math.abs(((row + 0.5) / kind.rows) * 2 - 1);
+        const order = part.floret < 0 ? 0 : umbel.florets[part.floret].order;
+        const late = part.kind === 'stamen' || part.kind === 'anther' || (part.kind === 'tepal' && part.item % 2 === 1);
+        const start = late
+          ? BLOOM_AT + order * OPENING.gap + unfold(part, middle, edge) + rnd() * 0.3 - FLIGHT
+          : takeOff(part, middle, edge, depth, rnd, emerges);
+        life.push(start, kind.id, rnd(), arm);
+        from.push(...(late ? around(arm, rnd) : origin(part.kind, depth, floor, rnd)), 0);
+        s = end + gaps[i] / total;
       }
     }
   }
@@ -128,7 +197,7 @@ function writeWords(umbel, words) {
   const name = (i) => `${glyph[i * 4]} ${glyph[i * 4 + 1]}`;
   const pick = (id, amount) => {
     const all = [];
-    for (let i = 0; i < count; i++) if (life[i * 4 + 1] === id) all.push(i);
+    for (let i = 0; i < count; i++) if (life[i * 4 + 1] === id && life[i * 4] < BLOOM_AT - 2) all.push(i);
     return Array.from({ length: amount }, (_, k) => {
       let i = Math.floor(((k + rnd() * 0.6) / amount) * all.length);
       for (let tries = 0; tries < 40 && used.has(name(all[i])); tries++) i = (i + 1) % all.length;
@@ -141,19 +210,19 @@ function writeWords(umbel, words) {
   for (const i of floating) {
     let best = null;
     let room = -1;
-    for (let k = 0; k < 60; k++) {
+    for (let k = 0; k < 240; k++) {
       const z = 1.6 - rnd() * 4.2;
       const wide = 2.9 - z * 0.42;
       const spot = [(rnd() - 0.5) * 2 * wide, floor + 0.2 + rnd() * (2.7 - z * 0.2), z];
-      const seen = [spot[0] / (7.4 - z), (spot[1] + 1.4) / (7.4 - z)];
-      const gap = Math.min(9, ...taken.map((o) => Math.hypot((o[0] - seen[0]) * 0.32, o[1] - seen[1])));
+      const seen = [(spot[0] - z * 0.2) / (6.9 - z), (spot[1] + 0.9) / (6.9 - z)];
+      const gap = Math.min(9, ...taken.map((o) => Math.hypot((o[0] - seen[0]) * 0.26, o[1] - seen[1])));
       if (gap > room) {
         room = gap;
         best = { spot, seen };
       }
     }
     taken.push(best.seen);
-    from.splice(i * 4, 4, ...best.spot, 0.12 + 0.13 * rnd() ** 1.6);
+    from.splice(i * 4, 4, ...best.spot, 0.10 + 0.09 * rnd() ** 1.6);
   }
 
   const g = new THREE.InstancedBufferGeometry();
@@ -171,13 +240,27 @@ function writeWords(umbel, words) {
   return g;
 }
 
-function takeOff(kind, s, depth, rnd, emerges) {
+function unfold({ kind, item }, s, edge) {
+  if (kind === 'tepal') return 1.3 + (item >> 1) * 0.35 + s * 1.9 + (1 - edge) * 0.7;
+  if (kind === 'stamen') return 2.1 + item * 0.2 + s * 1.7;
+  return 3.9 + item * 0.2;
+}
+
+function around(arm, rnd) {
+  const angle = arm + (rnd() - 0.5) * 3.4;
+  const far = 1.2 + 2.1 * rnd();
+  return [Math.cos(angle) * far, -0.9 + 2.9 * rnd(), Math.sin(angle) * far];
+}
+
+function takeOff({ kind, item }, s, edge, depth, rnd, emerges) {
+  if (kind === 'root') return 5.3 + ((item * 4) % 11) * 0.09 + s * 2 + rnd() * 0.4;
+  if (kind === 'hair') return 5.6 + ((Math.floor(item) * 4) % 11) * 0.09 + (item % 1) * 2 + s * 0.7 + rnd() * 0.4;
   if (kind === 'stem') {
     if (depth < SHORT) return 2.7 + depth * 1.1 + rnd() * 0.8;
     return emerges(depth) - FLIGHT + 0.1 + rnd() * 0.35;
   }
-  const start = { bract: 2.5, stalk: 2.1, tepal: 1.9, stamen: 2.5, anther: 3.3 }[kind];
-  return start + s * (kind === 'tepal' ? 2 : 1.2) + rnd() * 1.1;
+  if (kind === 'tepal') return 1.8 + s * 2.7 + (1 - edge) * 0.8 + rnd() * 0.35;
+  return (kind === 'bract' ? 2.5 : 2.1) + s * 1.2 + rnd() * 0.9;
 }
 
 function origin(kind, depth, floor, rnd) {
@@ -187,6 +270,10 @@ function origin(kind, depth, floor, rnd) {
   if (kind === 'stem') {
     const far = 0.6 + 1.9 * rnd();
     return [Math.cos(angle) * far, floor + 0.1 + (depth < SHORT ? 1.1 : 2) * rnd(), Math.sin(angle) * far];
+  }
+  if (kind === 'root' || kind === 'hair') {
+    const wide = 0.9 + 2.2 * rnd();
+    return [Math.cos(angle) * wide, floor + 0.08 + 1.5 * rnd() ** 1.4, Math.sin(angle) * wide];
   }
   const far = 0.75 + 2.7 * rnd() ** 1.5;
   const y = floor + SHORT + 0.65 + up * far * 0.85;
@@ -221,9 +308,8 @@ const vertexShader = `
   precision highp float;
   uniform highp sampler2DArray places, facings;
   uniform float clock, time, bloom, rise, scale, stem, reach;
-  uniform vec2 push;
   attribute vec4 grid, cell, life, from, glyph;
-  varying vec3 inkColor, backColor;
+  varying vec3 inkColor;
   varying vec2 uv0;
   varying vec4 rect;
   varying float strength, height, thread;
@@ -257,16 +343,16 @@ const vertexShader = `
 
   vec3 place(vec2 su) {
     vec3 p = surface(places, su);
-    float h = max(0.0, (p.y + rise + stem) / stem);
+    float lifted = kind > 5.5 ? 0.0 : rise;
     float bent = clamp(p.y / stem + 1.0, 0.0, 1.0);
     p.x += bent * bent * (1.0 - bent) * 0.7;
-    p.xz += push * 0.42 * h * h;
-    if (kind > 3.5) {
+    if (kind < 0.5) p.xz += 0.026 * bent * (1.0 - bent) * 4.0 * vec2(sin(bent * 13.0) + 0.6 * sin(bent * 31.0), cos(bent * 11.0 + 1.0));
+    if (kind > 3.5 && kind < 5.5) {
       float tip = kind > 4.5 ? 1.0 : su.x;
       float slack = tip * tip * smoothstep(0.35, 1.0, bloom);
-      p.xz += (push * 0.65 + 0.02 * vec2(sin(time * 2.1 + life.w), cos(time * 1.7 + life.w))) * slack;
+      p.xz += 0.014 * vec2(sin(time * 1.3 + life.w), cos(time * 1.1 + life.w)) * slack;
     }
-    p.y += rise;
+    p.y += lifted;
     return p;
   }
 
@@ -275,7 +361,8 @@ const vertexShader = `
     float ahead = su.x > 0.97 ? -0.02 : 0.02;
     vec3 along = (place(vec2(su.x + ahead, 0.0)) - p) * sign(ahead);
     vec3 side = normalize(cross(along, cameraPosition - p) + vec3(0.0, 1e-6, 0.0));
-    return p - side * (su.y - 0.5) * mix(0.040, 0.032, su.x) * mix(0.4, 1.0, smoothstep(0.1, 0.7, bloom));
+    float wide = kind > 6.5 ? mix(0.030, 0.018, su.x) : mix(0.040, 0.032, su.x) * mix(0.4, 1.0, smoothstep(0.0, 0.3, bloom));
+    return p - side * (su.y - 0.5) * wide;
   }
 
   vec3 path(vec3 home, float fly) {
@@ -292,26 +379,27 @@ const vertexShader = `
 
   vec3 paint(float s, float u) {
     vec3 leaf = vec3(0.13, 0.42, 0.13);
-    if (kind < 0.5) return mix(vec3(0.07, 0.30, 0.10), vec3(0.22, 0.46, 0.14), s);
+    if (kind < 0.5) return mix(vec3(0.62, 0.02, 0.03), mix(vec3(0.07, 0.30, 0.10), vec3(0.22, 0.46, 0.14), s), smoothstep(0.08, 0.24, s));
     if (kind < 1.5) return mix(leaf, vec3(0.50, 0.38, 0.17), s);
     if (kind < 2.5) return mix(vec3(0.22, 0.46, 0.14), vec3(0.55, 0.14, 0.07), s * s);
     if (kind < 3.5) {
       vec3 c = mix(vec3(0.55, 0.005, 0.02), vec3(1.0, 0.02, 0.035), smoothstep(0.0, 0.4, s));
       c = mix(c, vec3(1.0, 0.09, 0.03), 0.6 * smoothstep(0.35, 0.0, abs(u)));
-      c = mix(c, vec3(1.0, 0.22, 0.19), 0.8 * smoothstep(0.7, 0.95, abs(u)));
+      c = mix(c, vec3(1.0, 0.27, 0.22), 0.9 * smoothstep(0.7, 0.95, abs(u)));
       vec3 bud = mix(vec3(0.40, 0.30, 0.10), vec3(1.0, 0.07, 0.05), smoothstep(0.0, 0.38, s));
       bud = mix(bud, vec3(1.0, 0.30, 0.17), 0.6 * smoothstep(0.7, 0.95, abs(u)));
       return mix(bud, c, smoothstep(0.1, 0.7, bloom));
     }
     if (kind < 4.5) return mix(vec3(0.85, 0.02, 0.03), vec3(1.0, 0.09, 0.08), s);
-    return vec3(1.0, 0.60, 0.17);
+    if (kind < 5.5) return vec3(1.0, 0.60, 0.17);
+    return mix(vec3(0.62, 0.02, 0.03), vec3(1.0, 0.10, 0.08), s);
   }
 
   void main() {
     kind = life.y;
-    uv0 = vec2(position.x, position.y * 1.1 - 0.05);
+    uv0 = position.xy;
     rect = glyph;
-    inkColor = backColor = vec3(0.0);
+    inkColor = vec3(0.0);
     strength = 1.0;
     height = 1.0;
     thread = 0.0;
@@ -333,14 +421,14 @@ const vertexShader = `
       return;
     }
     vec2 middle = vec2((cell.x + cell.y) * 0.5, (cell.z + cell.w) * 0.5);
-    bool fibrous = kind > 3.5 && kind < 4.5;
-    vec3 hot = kind < 2.5 ? vec3(0.62, 0.80, 0.42) : kind > 4.5 ? vec3(1.0, 0.66, 0.22) : vec3(1.0, 0.27, 0.10);
+    bool fibrous = (kind > 3.5 && kind < 4.5) || kind > 6.5;
+    vec3 hot = kind < 2.5 ? vec3(0.62, 0.80, 0.42) : kind > 4.5 && kind < 5.5 ? vec3(1.0, 0.66, 0.22) : vec3(1.0, 0.27, 0.10);
     vec3 color = paint(middle.x, middle.y * 2.0 - 1.0);
     vec3 q;
 
     #ifdef TRAIL
       vec3 home = place(middle);
-      float back = fly - position.x * 0.085;
+      float back = fly - position.x * 0.065;
       q = path(home, back);
       vec3 along = path(home, back + 0.01) - path(home, back - 0.01);
       vec3 side = normalize(cross(along, cameraPosition - q) + vec3(0.0, 1e-6, 0.0));
@@ -350,10 +438,20 @@ const vertexShader = `
       inkColor = mix(hot, color, smoothstep(0.4, 0.9, fly)) * 0.36;
     #else
       vec2 su = vec2(mix(cell.x, cell.y, position.x), clamp(mix(cell.z, cell.w, uv0.y), 0.0, 1.0));
-      vec3 home = fibrous ? fibre(vec2(su.x, position.y)) : place(su);
+      vec3 home;
+      if (fibrous) home = fibre(vec2(su.x, position.y));
+      else if (kind < 0.5) {
+        float loose = smoothstep(0.72, 1.0, fract(life.z * 17.3)) * smoothstep(0.22, 0.30, cell.x);
+        float out0 = fract(life.z * 31.7) < 0.5 ? position.x : 1.0 - position.x;
+        su.y += (fract(life.z * 53.1) - 0.5) * (0.022 + 0.07 * loose * out0);
+        su.y = fract(su.y + 1.0);
+        home = place(su);
+        vec3 core = (home + place(vec2(su.x, fract(su.y + 0.5)))) * 0.5;
+        home += normalize(home - core) * (0.010 * fract(life.z * 91.0) * smoothstep(0.22, 0.30, cell.x) + loose * (0.012 + 0.066 * out0 * out0));
+      } else home = place(su);
       float go = ease(clamp(fly, 0.0, 1.0));
       float aspect = glyph.z / glyph.w * 2.0;
-      float tall = floats ? mix(from.w, 0.04, go) : 0.030 + 0.022 * life.z;
+      float tall = floats ? mix(from.w, 0.04, go) : 0.036 + 0.020 * life.z;
       vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
       vec3 up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
       q = path(home, fly) + (right * (position.x - 0.5) * aspect + up * (0.5 - position.y)) * tall * (1.0 - go);
@@ -370,34 +468,35 @@ const vertexShader = `
         float shine = pow(abs(dot(n, normalize(vec3(-0.2, 0.35, 0.92)))), 20.0);
         float away = length(cameraPosition - q);
         float depth = smoothstep(reach + 2.8, reach - 2.2, away);
-        float level = mix(0.34, 1.0, depth) * mix(0.26, 1.0, light) * (0.78 + 0.4 * life.z);
+        float level = mix(0.34, 1.0, depth) * mix(0.26, 1.0, light) * (0.68 + 0.6 * life.z);
         float crest = -stem + (clock - ${WAKE_AT.toFixed(1)}) * 1.8;
         float wake = exp(-pow((q.y - crest) * 1.3, 2.0)) * smoothstep(3.0, 0.4, crest);
         float heat = exp(-max(0.0, age - ${FLIGHT.toFixed(2)}) * 0.8);
-        float row = kind > 2.5 && kind < 3.5 ? 0.0215 : 0.04;
+        float row = kind > 2.5 && kind < 3.5 ? 0.033 : 0.04;
         float near = smoothstep(7.0, 26.0, scale * row / away);
-        thread = fibrous ? 2.0 - near : 0.0;
+        thread = fibrous ? 1.0 - near : 0.0;
         vec3 lit = color * level * (1.0 + 0.8 * wake) + vec3(0.12, 0.05, 0.045) * shine * depth;
         lit += hot * heat * 0.8 * mix(0.5, 1.0, light);
-        inkColor = lit * mix(2.5, 1.6, near) + 0.02 * near;
-        backColor = lit * mix(0.62, 0.085, near);
+        inkColor = lit * mix(fibrous ? 1.7 : 3.4, 1.7, near) + 0.02 * near;
       #endif
     #endif
 
     height = q.y + stem;
+    #ifdef SOLID
+      if (kind < 0.5) height -= 0.10;
+    #endif
     #ifdef MIRROR
       q.y = -2.0 * stem - q.y;
       strength *= smoothstep(-0.02, 0.05, height);
       float fade = 1.7 * exp(-0.28 * max(0.0, height));
       inkColor *= fade;
-      backColor *= fade;
     #endif
     gl_Position = projectionMatrix * viewMatrix * vec4(q, 1.0);
   }`;
 
 const fragmentShader = `
   uniform sampler2D atlas;
-  varying vec3 inkColor, backColor;
+  varying vec3 inkColor;
   varying vec2 uv0;
   varying vec4 rect;
   varying float strength, height, thread;
@@ -413,16 +512,14 @@ const fragmentShader = `
       vec2 dy = dFdy(uv0);
       vec2 uv = vec2(uv0.x, clamp(uv0.y, 0.01, 0.99));
       if (dx.x * dy.y - dx.y * dy.x > 0.0) uv.x = 1.0 - uv.x;
-      float ink = texture2D(atlas, rect.xy + uv * rect.zw).a;
+      float ink = texture2D(atlas, rect.xy + uv * rect.zw, -0.5).a;
       #ifdef FLYING
         gl_FragColor = vec4(inkColor * ink * strength, 1.0);
       #else
-        float fibrous = min(1.0, thread);
-        float far = max(0.0, thread - 1.0);
-        float line = max(smoothstep(0.10, 0.04, abs(uv.y - 0.78)), far * smoothstep(0.38, 0.22, abs(uv.y - 0.55)));
-        float cover = mix(1.0, max(smoothstep(0.1, 0.5, ink), line), fibrous);
-        vec3 c = mix(mix(backColor, inkColor * mix(0.45, 0.62, far), fibrous), inkColor, ink);
-        gl_FragColor = vec4(c, cover * strength);
+        float line = thread * 0.6 * smoothstep(0.32, 0.18, abs(uv.y - 0.55));
+        float body = max(smoothstep(0.04, 0.42, ink), line);
+        if (body < 0.03) discard;
+        gl_FragColor = vec4(mix(vec3(0.00243, 0.00273, 0.00304), inkColor, body), strength);
         if (gl_FragColor.a < 0.02) discard;
       #endif
     #endif

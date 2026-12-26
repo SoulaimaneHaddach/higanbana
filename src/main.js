@@ -3,9 +3,11 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Umbel } from './umbel.js';
 import { Flower, heightAt, BLOOM_AT, BLOOM_FOR, END } from './flower.js';
 import { Mirror } from './mirror.js';
+import { Snow } from './snow.js';
+import { Drops } from './drops.js';
 
 const { clamp, damp } = THREE.MathUtils;
-const STEM = 2.4;
+const STEM = 2;
 const BLOOM_SECONDS = 3.2;
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -32,8 +34,9 @@ controls.maxPolarAngle = 1.54;
 
 const flower = new Flower(new Umbel({ seed: 11, stem: STEM }), renderer);
 const uniforms = flower.uniforms;
-const mirror = new Mirror(flower.reflection);
-scene.add(mirror.surface, flower.object);
+const drops = new Drops(flower);
+const mirror = new Mirror(drops.ring, -STEM, flower.reflection, drops.reflection);
+scene.add(mirror.surface, flower.object, new Snow(uniforms, STEM).object, drops.object);
 
 let clock = 0;
 let bloom = 0;
@@ -43,32 +46,35 @@ let hurry = false;
 const building = () => clock < END;
 
 const SHOTS = [
-  { at: 0, y: -1.35, distance: 7.4, tilt: 0.1, turn: 0.1 },
-  { at: 2.3, y: -1.1, distance: 5.6, tilt: 0.1, turn: 0.35 },
-  { at: 4.2, y: -0.7, distance: 5.4, tilt: 0.12, turn: 0.7 },
-  { at: 6.8, y: 0.15, distance: 5, tilt: 0.16, turn: 1 },
-  { at: BLOOM_AT - 0.6, y: 0.3, distance: 6.4, tilt: 0.3, turn: 1.25 },
-  { at: BLOOM_AT + 2.4, y: 0.25, distance: 9, tilt: 0.45, turn: 1.8 },
-  { at: END - 3.6, y: -1.45, distance: 14.6, tilt: 0.21, turn: 2.25 },
-];
+  { at: 0, y: -0.95, distance: 7.4, tilt: 0.1, turn: 0.1 },
+  { at: 2.3, y: -0.7, distance: 5.6, tilt: 0.1, turn: 0.35 },
+  { at: 4.2, y: -0.45, distance: 5.4, tilt: 0.12, turn: 0.7 },
+  { at: 5.6, y: -0.85, distance: 6.6, tilt: 0.24, turn: 0.95 },
+  { at: BLOOM_AT - 1.9, y: 0.4, distance: 5.8, tilt: 0.34, turn: 1.25 },
+  { at: BLOOM_AT + 2.4, y: 0.45, distance: 7.8, tilt: 0.46, turn: 1.75 },
+  { at: BLOOM_AT + 5.6, y: 0.35, distance: 9.2, tilt: 0.4, turn: 2.2 },
+  { at: END - 3.3, y: -0.8, distance: 10.7, tilt: 0.21, turn: 2.6 },
+].map(({ distance, ...shot }) => ({ x: 0, z: 0, zoom: Math.log(distance), ...shot }));
+const CLOSE = [2.3, 0.75];
 const view = {};
 const aim = {};
 const speed = {};
 let touring = true;
+let visit = null;
+
+const roomy = () => Math.max(1, (1.25 / camera.aspect) ** 0.75);
 
 function frame() {
-  const wide = Math.max(1, (1.25 / camera.aspect) ** 0.75);
-  const flat = Math.cos(view.tilt) * view.distance * wide;
-  controls.target.set(0, view.y, 0);
-  camera.position.set(Math.sin(view.turn) * flat, view.y + Math.sin(view.tilt) * view.distance * wide, Math.cos(view.turn) * flat);
+  controls.target.set(view.x, view.y, view.z);
+  camera.position.setFromSphericalCoords(Math.exp(view.zoom) * roomy(), Math.PI / 2 - view.tilt, view.turn).add(controls.target);
 }
 
 function tour(dt) {
   if (!touring) return;
-  const shot = SHOTS.findLast((s) => clock >= s.at);
-  const pull = 2;
-  for (const k of ['y', 'distance', 'tilt', 'turn']) {
-    aim[k] = damp(aim[k], shot[k], 1.5, dt);
+  const shot = visit ?? SHOTS.findLast((s) => clock >= s.at);
+  const pull = visit ? 4.5 : 2;
+  for (const k of ['x', 'y', 'z', 'zoom', 'tilt', 'turn']) {
+    aim[k] = damp(aim[k], shot[k], visit ? 3.5 : 1.5, dt);
     const x = view[k] - aim[k];
     const slip = (speed[k] + pull * x) * dt;
     const fade = Math.exp(-pull * dt);
@@ -78,6 +84,61 @@ function tour(dt) {
   frame();
 }
 
+function settle() {
+  Object.assign(aim, view);
+  Object.assign(speed, { x: 0, y: 0, z: 0, zoom: 0, tilt: 0, turn: 0 });
+}
+
+const pointer = new THREE.Vector2();
+const angles = new THREE.Spherical();
+const offset = new THREE.Vector3();
+const toward = new THREE.Vector3();
+const seat = new THREE.Vector3();
+
+function take(goal) {
+  if (!touring) {
+    angles.setFromVector3(offset.subVectors(camera.position, controls.target));
+    const { x, y, z } = controls.target;
+    Object.assign(view, { x, y, z, zoom: Math.log(angles.radius / roomy()), tilt: Math.PI / 2 - angles.phi, turn: angles.theta });
+    settle();
+  }
+  const spin = Math.PI * 2;
+  visit = { ...goal, turn: goal.turn + Math.round((view.turn - goal.turn) / spin) * spin };
+  touring = true;
+  if (calm) {
+    Object.assign(view, visit);
+    settle();
+  }
+}
+
+function comeClose({ point, normal }, distance) {
+  offset.subVectors(camera.position, point).normalize();
+  if (normal && normal.dot(offset) < 0) normal.negate();
+  for (const face of normal ? [0.6, 0.3, 0] : [0]) {
+    toward.copy(offset).multiplyScalar(1 - face);
+    if (normal) toward.addScaledVector(normal, face);
+    angles.setFromVector3(toward);
+    angles.phi = clamp(angles.phi, 0.12, 1.5);
+    seat.setFromSphericalCoords(distance, angles.phi, angles.theta).add(point);
+    if (flower.clear(point, seat)) break;
+  }
+  const { x, y, z } = point;
+  take({ x, y, z, zoom: Math.log(distance / roomy()), tilt: Math.PI / 2 - angles.phi, turn: angles.theta });
+}
+
+function visitSpot(e) {
+  if (building()) return press();
+  const box = canvas.getBoundingClientRect();
+  pointer.set(((e.clientX - box.left) / box.width) * 2 - 1, 1 - ((e.clientY - box.top) / box.height) * 2);
+  const hit = flower.pick(pointer, camera, (e.pointerType === 'touch' ? 60 : 36) / box.height);
+  const away = camera.position.distanceTo(hit ? hit.point : controls.target);
+  const next = CLOSE.find((d) => away > d * 1.6);
+  if (hit && next) return comeClose(hit, next);
+  if (!hit && away > CLOSE[0] * 1.6) return press();
+  angles.setFromVector3(offset.subVectors(camera.position, controls.target));
+  take({ ...SHOTS.at(-1), turn: angles.theta });
+}
+
 function build() {
   clock = calm ? END : 0;
   bloom = calm ? 1 : 0;
@@ -85,9 +146,10 @@ function build() {
   pace = 1;
   hurry = false;
   touring = true;
+  visit = null;
+  drops.reset();
   Object.assign(view, SHOTS.at(calm ? -1 : 0));
-  Object.assign(aim, view);
-  Object.assign(speed, { y: 0, distance: 0, tilt: 0, turn: 0 });
+  settle();
 }
 
 function press() {
@@ -139,32 +201,13 @@ canvas.addEventListener('pointerdown', (e) => {
   down = e.isPrimary ? { x: e.clientX, y: e.clientY } : null;
 });
 canvas.addEventListener('pointerup', (e) => {
-  if (down && e.button === 0 && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 6) press();
+  if (down && e.button === 0 && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 6) visitSpot(e);
   down = null;
 });
 
-const wind = { x: 0, z: 0 };
-const sway = { x: 0, z: 0, vx: 0, vz: 0 };
-const right = new THREE.Vector3();
 canvas.addEventListener('pointermove', (e) => {
   if (e.buttons && !(down && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 6)) touring = false;
-  if (calm || e.buttons || e.pointerType === 'touch') return;
-  right.setFromMatrixColumn(camera.matrixWorld, 0);
-  const force = clamp(e.movementX * 0.012, -0.5, 0.5);
-  wind.x = clamp(wind.x + right.x * force, -1.6, 1.6);
-  wind.z = clamp(wind.z + right.z * force, -1.6, 1.6);
 });
-
-function moveAir(dt, t) {
-  wind.x = damp(wind.x, 0, 4, dt);
-  wind.z = damp(wind.z, 0, 4, dt);
-  const breeze = calm ? 0 : 0.045 * Math.sin(t * 0.7) + 0.03 * Math.sin(t * 1.63 + 1);
-  for (const k of ['x', 'z']) {
-    const pull = (wind[k] + breeze * (k === 'x' ? 1 : 0.6) - sway[k]) * 22;
-    sway[`v${k}`] = (sway[`v${k}`] + pull * dt) * Math.exp(-2.6 * dt);
-    sway[k] += sway[`v${k}`] * dt;
-  }
-}
 
 function advance(dt) {
   if (building()) {
@@ -191,10 +234,9 @@ const timer = new THREE.Timer();
 timer.connect(document);
 renderer.setAnimationLoop((now) => {
   timer.update(now);
-  const dt = Math.min(timer.getDelta(), 0.05);
+  const dt = clamp(timer.getDelta(), 0, 0.05);
   const t = timer.getElapsed();
 
-  moveAir(dt, t);
   advance(dt);
   tour(dt);
   controls.update();
@@ -203,7 +245,7 @@ renderer.setAnimationLoop((now) => {
 
   flower.update(clock, bloom, calm ? 0 : t);
   uniforms.reach.value = Math.hypot(camera.position.x, camera.position.y - uniforms.rise.value, camera.position.z);
-  uniforms.push.value.set(sway.x, sway.z);
+  if (!calm) drops.update(dt, bloom === 1);
   mirror.render(renderer, camera);
   renderer.render(scene, camera);
 });

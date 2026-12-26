@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 
-const { lerp, clamp, smoothstep } = THREE.MathUtils;
+const { lerp, smoothstep } = THREE.MathUtils;
 const ROUND = 10;
 const THIN = 5;
 const UP = new THREE.Vector3(0, 1, 0);
-
+export const OPENING = { total: 9.5, gap: 0.85, span: 3.4 };
 
 export function random(seed) {
   return () => {
@@ -28,7 +28,7 @@ export class Umbel {
       index: i,
       azimuth: (i / florets) * Math.PI * 2 + vary(0.13),
       rise: 0.2 + vary(0.13),
-      delay: rnd(),
+      order: (rnd(), (i * 3) % florets),
       size: 1 + vary(0.07),
       tepals: Array.from({ length: 6 }, (_, j) => ({
         angle: (j / 6) * Math.PI * 2 + vary(0.08),
@@ -37,7 +37,7 @@ export class Umbel {
         phase: rnd() * 6.28,
         length: 1.2 + vary(0.08),
         inner: j % 2,
-        turn: ((j % 2) * 3 + ((j * 2 + i) % 3)) / 5,
+        turn: (j % 2) * 0.3 + (((j >> 1) + i) % 3) * 0.35,
       })),
       stamens: Array.from({ length: 7 }, (_, j) => ({
         angle: (j / 6) * Math.PI * 2 + vary(0.25),
@@ -46,6 +46,24 @@ export class Umbel {
         length: (j === 6 ? 2.65 : 2.35) + vary(0.14),
         style: j === 6,
         phase: rnd() * 6.28,
+      })),
+    }));
+
+    const wild = random(seed + 5);
+    const amid = (from, to) => from + (to - from) * wild();
+    this.roots = Array.from({ length: 11 }, (_, i) => ({
+      azimuth: ((i + amid(-0.3, 0.3)) / 11) * Math.PI * 2,
+      length: amid(0.75, 1.4),
+      thick: amid(0.026, 0.036),
+      bend: amid(-0.55, 0.55),
+      wave: amid(4, 7),
+      phase: amid(0, 6.28),
+      lift: amid(0.03, 0.09),
+      hairs: [0.3, 0.52, 0.72].map((at, j) => ({
+        at: at + amid(-0.07, 0.07),
+        turn: (((i + j) % 2) * 2 - 1) * amid(0.5, 1),
+        length: amid(0.22, 0.46),
+        bend: amid(-0.6, 0.6),
       })),
     }));
 
@@ -81,9 +99,9 @@ export class Umbel {
     this.positions[i + 2] = p.z;
   }
 
-  grid(first, rows, cols, closed, kind, floret = -1) {
+  grid(first, rows, cols, closed, kind, floret = -1, item = 0) {
     if (!this.building) return;
-    this.parts.push({ first, rows, cols, closed, kind, floret });
+    this.parts.push({ first, rows, cols, closed, kind, floret, item });
     const spans = closed ? cols : cols - 1;
     for (let r = 0; r < rows - 1; r++) {
       for (let c = 0; c < spans; c++) {
@@ -107,11 +125,48 @@ export class Umbel {
   write(bloom) {
     if (this.stem) this.writeStem();
     for (const f of this.florets) {
-      const since = bloom * 2 - f.delay * 0.45;
-      const open = smoothstep(clamp((since - 0.15) / 1.4, 0, 1), 0, 1);
+      const since = bloom * OPENING.total - f.order * OPENING.gap;
+      const open = smoothstep((since - 0.2) / OPENING.span, 0, 1);
       this.writeFloret(f, open, since);
     }
     this.writeBracts(bloom);
+    if (this.stem) this.writeRoots();
+  }
+
+  tube(steps, sides, place, radius, kind, item) {
+    const first = this.cursor;
+    for (let i = 0; i <= steps; i++) {
+      const s = i / steps;
+      place(Math.min(1, s + 0.01), tip);
+      place(Math.max(0, s - 0.01), p);
+      tangent.subVectors(tip, p).normalize();
+      place(s, p);
+      this.ring(p, tangent, UP, radius(s), sides);
+    }
+    this.grid(first, steps + 1, sides, true, kind, -1, item);
+  }
+
+  writeRoots() {
+    this.roots.forEach((root, i) => {
+      const thick = (s) => lerp(root.thick, 0.007, s ** 0.8);
+      const along = (s, to) => {
+        const angle = root.azimuth + root.bend * s * s + 0.13 * s * Math.sin(s * root.wave + root.phase);
+        const far = 0.062 + root.length * s * lerp(0.25, 1, smoothstep(s, 0, 0.3));
+        const arch = 0.3 * (1 - smoothstep(s, 0, 0.26)) ** 1.6 + root.lift * Math.sin(Math.PI * s) * Math.sin(s * root.wave * 1.6 + root.phase) ** 2;
+        return to.set(Math.cos(angle) * far, thick(s) + arch - this.stem, Math.sin(angle) * far);
+      };
+      this.tube(26, 6, along, thick, 'root', i);
+      for (const hair of root.hairs) {
+        along(hair.at, base);
+        const drop = base.y + this.stem;
+        const place = (s, to) => {
+          const angle = root.azimuth + root.bend * hair.at + hair.turn + hair.bend * s;
+          const height = lerp(drop, 0.012, smoothstep(s, 0, 0.7));
+          return to.set(base.x + Math.cos(angle) * hair.length * s, height - this.stem, base.z + Math.sin(angle) * hair.length * s);
+        };
+        this.tube(12, THIN, place, (s) => lerp(0.011, 0.005, s), 'hair', i + hair.at);
+      }
+    });
   }
 
   writeStem() {
@@ -141,14 +196,14 @@ export class Umbel {
     this.grid(first, 5, ROUND, true, 'stalk', f.index);
     base.copy(axis).multiplyScalar(stalk);
 
-    for (const t of f.tepals) this.writeTepal(t, f, smoothstep(clamp(since - t.turn * 0.55, 0, 1), 0, 1));
+    for (const t of f.tepals) this.writeTepal(t, f, smoothstep((since - t.turn) / OPENING.span, 0, 1));
     for (const s of f.stamens) this.writeStamen(s, f, open);
   }
 
   writeTepal(t, f, open) {
     const length = lerp(0.74, t.length, smoothstep(open, 0, 0.8)) * f.size;
     const step = length / this.along;
-    const width = lerp(0.085, 0.098, open) * (t.inner ? 0.9 : 1);
+    const width = lerp(0.09, 0.118, open) * (t.inner ? 0.92 : 1);
     const cup = lerp(0.75, 0.22, open);
     const curl = open ** 1.25;
 
@@ -173,7 +228,7 @@ export class Umbel {
       p.copy(base).addScaledVector(axis, y).addScaledVector(radial, r);
 
       const budShape = Math.sin(Math.PI * (0.2 + 0.8 * s)) ** 0.85;
-      const openShape = Math.min(1, 0.42 + s * 2.1) * (1 - s ** 3.2) ** 0.75;
+      const openShape = Math.min(1, 0.4 + s * 1.9) * (1 - s ** 2.8) ** 0.85;
       const half = width * Math.max(0.02, lerp(budShape || 0, openShape, open));
       for (let j = 0; j <= this.across; j++) {
         const u = (j / this.across) * 2 - 1;
@@ -184,7 +239,7 @@ export class Umbel {
         this.vertex(v);
       }
     }
-    this.grid(first, this.along + 1, this.across + 1, false, 'tepal', f.index);
+    this.grid(first, this.along + 1, this.across + 1, false, 'tepal', f.index, f.tepals.indexOf(t));
   }
 
   writeStamen(m, f, open) {
@@ -209,7 +264,7 @@ export class Umbel {
       if (i) p.addScaledVector(tangent, step);
       this.ring(p, tangent, e1, lerp(0.0165, 0.0095, s), THIN);
     }
-    this.grid(first, this.along + 1, THIN, true, 'stamen', f.index);
+    this.grid(first, this.along + 1, THIN, true, 'stamen', f.index, f.stamens.indexOf(m));
 
     if (m.style) return;
     n1.copy(e1).addScaledVector(tangent, -e1.dot(tangent)).normalize();
@@ -224,7 +279,7 @@ export class Umbel {
       p.copy(tip).addScaledVector(lean, s * 0.085 * size).addScaledVector(side, -s * s * 0.018);
       this.ring(p, lean, side, Math.sqrt(Math.max(0.01, 1 - s * s)) * 0.026 * size, ROUND);
     }
-    this.grid(start, 6, ROUND, true, 'anther', f.index);
+    this.grid(start, 6, ROUND, true, 'anther', f.index, f.stamens.indexOf(m));
   }
 
   writeBracts(bloom) {
