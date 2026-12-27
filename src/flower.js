@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { random, OPENING } from './umbel.js';
-import { wordAtlas } from './words.js';
+import { wordAtlas, WORDS, POEM } from './words.js';
 
-const { clamp, lerp, smootherstep } = THREE.MathUtils;
+const { clamp, lerp, smootherstep, smoothstep } = THREE.MathUtils;
 const ray = new THREE.Raycaster();
 const spot = new THREE.Vector3();
 const WIDTH = 256;
@@ -16,6 +16,8 @@ export const BLOOM_AT = 11.4;
 export const BLOOM_FOR = OPENING.total;
 const WAKE_AT = 10.5;
 export const END = BLOOM_AT + 10.8;
+export const LOOP = { at: 46, dissolve: 6, gone: 1.2 };
+const SHED = { first: 3, every: 14, out: 5, hold: 1.5, back: 6.5 };
 
 const KINDS = {
   stem: { id: 0, rows: 15, tall: 0.035 },
@@ -24,26 +26,39 @@ const KINDS = {
   tepal: { id: 3, rows: 7, tall: 0.033, length: 1.2 },
   stamen: { id: 4, rows: 1, tall: 0.036, length: 2.4 },
   anther: { id: 5, rows: 5, tall: 0.032, length: 0.17 },
-  root: { id: 6, rows: 4, tall: 0.036, length: 1.1 },
-  hair: { id: 7, rows: 1, tall: 0.026, length: 0.36 },
 };
 
 export const heightAt = (clock, stem) => SHORT + (stem - SHORT) * smootherstep(clock, RISE_AT, RISE_AT + RISE_FOR);
 
+export function shedding(rest, petals) {
+  const t = rest - SHED.first;
+  if (t < 0) return { id: -1, amount: 0 };
+  const cycle = Math.floor(t / SHED.every);
+  const local = t - cycle * SHED.every;
+  const hold = SHED.out + SHED.hold;
+  const amount = local < SHED.out
+    ? smoothstep(local, 0, SHED.out)
+    : local < hold
+      ? 1
+      : 1 - smoothstep(local, hold, hold + SHED.back);
+  return { id: (cycle * 13 + 5) % petals, amount };
+}
+
 export class Flower {
   constructor(umbel, renderer) {
     const { stem } = umbel;
-    const { atlas, words } = wordAtlas(renderer);
     const { places, facings } = recordShapes(umbel);
     this.stem = stem;
+    this.umbel = umbel;
+    this.renderer = renderer;
+    this.petals = umbel.florets.length * 6;
     this.shapes = places.image.data;
-    this.words = words;
     this.tips = findTips(umbel);
     this.solid = new THREE.Mesh(umbel.geometry.clone(), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
     this.uniforms = {
       places: { value: places },
       facings: { value: facings },
-      atlas: { value: atlas },
+      atlas: { value: null },
       clock: { value: 0 },
       time: { value: 0 },
       bloom: { value: 0 },
@@ -51,9 +66,12 @@ export class Flower {
       scale: { value: 1 },
       reach: { value: 10 },
       stem: { value: stem },
+      shed: { value: new THREE.Vector2(-1, 0) },
+      dissolve: { value: 0 },
     };
 
-    const geometry = writeWords(umbel, words);
+    this.geometry = new THREE.BufferGeometry();
+    this.meshes = [];
     const layer = (defines, options) => {
       const material = new THREE.ShaderMaterial({
         uniforms: this.uniforms,
@@ -63,8 +81,9 @@ export class Flower {
         side: THREE.DoubleSide,
         ...options,
       });
-      const mesh = new THREE.Mesh(geometry, material);
+      const mesh = new THREE.Mesh(this.geometry, material);
       mesh.frustumCulled = false;
+      this.meshes.push(mesh);
       return mesh;
     };
     const light = { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending };
@@ -77,14 +96,31 @@ export class Flower {
     };
     this.object = layers({});
     this.reflection = layers({ MIRROR: 1 });
+    this.setWords(null);
   }
 
-  update(clock, bloom, time) {
-    this.uniforms.clock.value = clock;
-    this.uniforms.bloom.value = bloom;
-    this.uniforms.time.value = time;
+  setWords(typed) {
+    const { atlas, entries } = wordAtlas(this.renderer, typed ?? [...WORDS, ...POEM]);
+    this.words = typed ? entries : entries.slice(0, WORDS.length);
+    const lines = typed ? null : entries.slice(WORDS.length);
+    this.uniforms.atlas.value?.dispose();
+    this.uniforms.atlas.value = atlas;
+    const geometry = writeWords(this.umbel, this.words, lines);
+    this.geometry.dispose();
+    this.geometry = geometry;
+    for (const mesh of this.meshes) mesh.geometry = geometry;
+  }
+
+  update(clock, bloom, time, rest, dissolve) {
+    const { uniforms } = this;
+    uniforms.clock.value = clock;
+    uniforms.bloom.value = bloom;
+    uniforms.time.value = time;
+    uniforms.dissolve.value = dissolve;
+    const { id, amount } = shedding(rest, this.petals);
+    uniforms.shed.value.set(amount > 0 ? id : -1, amount);
+    uniforms.rise.value = heightAt(clock, this.stem) - this.stem;
     for (const { children } of [this.object, this.reflection]) children.slice(1).forEach((c) => (c.visible = clock < END));
-    this.uniforms.rise.value = heightAt(clock, this.stem) - this.stem;
   }
 
   pose() {
@@ -141,7 +177,7 @@ function findTips(umbel) {
     });
 }
 
-function writeWords(umbel, words) {
+function writeWords(umbel, words, lines) {
   const rnd = random(3);
   const { stem } = umbel;
   const floor = -stem;
@@ -155,18 +191,20 @@ function writeWords(umbel, words) {
   const life = [];
   const from = [];
   const glyph = [];
+  const petal = [];
 
-  for (const part of umbel.parts) {
-    const kind = KINDS[part.kind];
+  for (const piece of umbel.parts) {
+    const kind = KINDS[piece.kind];
     const length = kind.length ?? stem;
-    const arm = part.floret < 0 ? 0 : umbel.florets[part.floret].azimuth;
+    const arm = piece.floret < 0 ? 0 : umbel.florets[piece.floret].azimuth;
+    const owner = piece.kind === 'tepal' ? piece.floret * 6 + piece.item : -1;
     for (let row = 0; row < kind.rows; row++) {
       const line = [];
       const gaps = [];
       let total = 0;
       while (total < length - kind.tall) {
-        const word = words[Math.floor(rnd() * words.length)];
-        const gap = part.kind === 'stem' && rnd() < 0.34 ? 0.02 + 0.07 * rnd() : 0;
+        const word = lines && piece.kind === 'tepal' ? lines[piece.item % lines.length] : words[Math.floor(rnd() * words.length)];
+        const gap = piece.kind === 'stem' && rnd() < 0.34 ? 0.02 + 0.07 * rnd() : 0;
         line.push(word);
         gaps.push(gap);
         total += word.aspect * kind.tall + gap;
@@ -175,18 +213,19 @@ function writeWords(umbel, words) {
       for (const [i, word] of line.entries()) {
         const end = s + (word.aspect * kind.tall) / total;
         const middle = (s + end) / 2;
-        grid.push(part.first, part.rows, part.cols, part.closed ? 1 : 0);
+        grid.push(piece.first, piece.rows, piece.cols, piece.closed ? 1 : 0);
         cell.push(s, end, row / kind.rows, (row + 1) / kind.rows);
         glyph.push(...word.rect);
         const depth = (1 - middle) * stem;
         const edge = Math.abs(((row + 0.5) / kind.rows) * 2 - 1);
-        const order = part.floret < 0 ? 0 : umbel.florets[part.floret].order;
-        const late = part.kind === 'stamen' || part.kind === 'anther' || (part.kind === 'tepal' && part.item % 2 === 1);
+        const order = piece.floret < 0 ? 0 : umbel.florets[piece.floret].order;
+        const late = piece.kind === 'stamen' || piece.kind === 'anther' || (piece.kind === 'tepal' && piece.item % 2 === 1);
         const start = late
-          ? BLOOM_AT + order * OPENING.gap + unfold(part, middle, edge) + rnd() * 0.3 - FLIGHT
-          : takeOff(part, middle, edge, depth, rnd, emerges);
+          ? BLOOM_AT + order * OPENING.gap + unfold(piece, middle, edge) + rnd() * 0.3 - FLIGHT
+          : takeOff(piece, middle, edge, depth, rnd, emerges);
         life.push(start, kind.id, rnd(), arm);
-        from.push(...(late ? around(arm, rnd) : origin(part.kind, depth, floor, rnd)), 0);
+        from.push(...(late ? around(arm, rnd) : origin(piece.kind, depth, floor, rnd)), 0);
+        petal.push(owner);
         s = end + gaps[i] / total;
       }
     }
@@ -236,6 +275,7 @@ function writeWords(umbel, words) {
   for (const [name, data] of Object.entries({ grid, cell, life, from, glyph })) {
     g.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(data), 4));
   }
+  g.setAttribute('petal', new THREE.InstancedBufferAttribute(new Float32Array(petal), 1));
   g.instanceCount = count;
   return g;
 }
@@ -253,8 +293,6 @@ function around(arm, rnd) {
 }
 
 function takeOff({ kind, item }, s, edge, depth, rnd, emerges) {
-  if (kind === 'root') return 5.3 + ((item * 4) % 11) * 0.09 + s * 2 + rnd() * 0.4;
-  if (kind === 'hair') return 5.6 + ((Math.floor(item) * 4) % 11) * 0.09 + (item % 1) * 2 + s * 0.7 + rnd() * 0.4;
   if (kind === 'stem') {
     if (depth < SHORT) return 2.7 + depth * 1.1 + rnd() * 0.8;
     return emerges(depth) - FLIGHT + 0.1 + rnd() * 0.35;
@@ -270,10 +308,6 @@ function origin(kind, depth, floor, rnd) {
   if (kind === 'stem') {
     const far = 0.6 + 1.9 * rnd();
     return [Math.cos(angle) * far, floor + 0.1 + (depth < SHORT ? 1.1 : 2) * rnd(), Math.sin(angle) * far];
-  }
-  if (kind === 'root' || kind === 'hair') {
-    const wide = 0.9 + 2.2 * rnd();
-    return [Math.cos(angle) * wide, floor + 0.08 + 1.5 * rnd() ** 1.4, Math.sin(angle) * wide];
   }
   const far = 0.75 + 2.7 * rnd() ** 1.5;
   const y = floor + SHORT + 0.65 + up * far * 0.85;
@@ -307,8 +341,10 @@ function recordShapes(umbel) {
 const vertexShader = `
   precision highp float;
   uniform highp sampler2DArray places, facings;
-  uniform float clock, time, bloom, rise, scale, stem, reach;
+  uniform float clock, time, bloom, rise, scale, stem, reach, dissolve;
+  uniform vec2 shed;
   attribute vec4 grid, cell, life, from, glyph;
+  attribute float petal;
   varying vec3 inkColor;
   varying vec2 uv0;
   varying vec4 rect;
@@ -343,7 +379,6 @@ const vertexShader = `
 
   vec3 place(vec2 su) {
     vec3 p = surface(places, su);
-    float lifted = kind > 5.5 ? 0.0 : rise;
     float bent = clamp(p.y / stem + 1.0, 0.0, 1.0);
     p.x += bent * bent * (1.0 - bent) * 0.7;
     if (kind < 0.5) p.xz += 0.026 * bent * (1.0 - bent) * 4.0 * vec2(sin(bent * 13.0) + 0.6 * sin(bent * 31.0), cos(bent * 11.0 + 1.0));
@@ -352,7 +387,7 @@ const vertexShader = `
       float slack = tip * tip * smoothstep(0.35, 1.0, bloom);
       p.xz += 0.014 * vec2(sin(time * 1.3 + life.w), cos(time * 1.1 + life.w)) * slack;
     }
-    p.y += lifted;
+    p.y += rise * clamp((p.y + stem) / stem, 0.0, 1.0);
     return p;
   }
 
@@ -361,7 +396,7 @@ const vertexShader = `
     float ahead = su.x > 0.97 ? -0.02 : 0.02;
     vec3 along = (place(vec2(su.x + ahead, 0.0)) - p) * sign(ahead);
     vec3 side = normalize(cross(along, cameraPosition - p) + vec3(0.0, 1e-6, 0.0));
-    float wide = kind > 6.5 ? mix(0.030, 0.018, su.x) : mix(0.040, 0.032, su.x) * mix(0.4, 1.0, smoothstep(0.0, 0.3, bloom));
+    float wide = mix(0.040, 0.032, su.x) * mix(0.4, 1.0, smoothstep(0.0, 0.3, bloom));
     return p - side * (su.y - 0.5) * wide;
   }
 
@@ -383,16 +418,15 @@ const vertexShader = `
     if (kind < 1.5) return mix(leaf, vec3(0.50, 0.38, 0.17), s);
     if (kind < 2.5) return mix(vec3(0.22, 0.46, 0.14), vec3(0.55, 0.14, 0.07), s * s);
     if (kind < 3.5) {
-      vec3 c = mix(vec3(0.55, 0.005, 0.02), vec3(1.0, 0.02, 0.035), smoothstep(0.0, 0.4, s));
-      c = mix(c, vec3(1.0, 0.09, 0.03), 0.6 * smoothstep(0.35, 0.0, abs(u)));
-      c = mix(c, vec3(1.0, 0.27, 0.22), 0.9 * smoothstep(0.7, 0.95, abs(u)));
-      vec3 bud = mix(vec3(0.40, 0.30, 0.10), vec3(1.0, 0.07, 0.05), smoothstep(0.0, 0.38, s));
-      bud = mix(bud, vec3(1.0, 0.30, 0.17), 0.6 * smoothstep(0.7, 0.95, abs(u)));
+      vec3 c = mix(vec3(0.60, 0.0, 0.01), vec3(1.0, 0.0, 0.02), smoothstep(0.0, 0.4, s));
+      c = mix(c, vec3(1.0, 0.03, 0.02), 0.6 * smoothstep(0.35, 0.0, abs(u)));
+      c = mix(c, vec3(1.0, 0.10, 0.08), 0.9 * smoothstep(0.7, 0.95, abs(u)));
+      vec3 bud = mix(vec3(0.40, 0.08, 0.03), vec3(1.0, 0.05, 0.03), smoothstep(0.0, 0.38, s));
+      bud = mix(bud, vec3(1.0, 0.14, 0.10), 0.6 * smoothstep(0.7, 0.95, abs(u)));
       return mix(bud, c, smoothstep(0.1, 0.7, bloom));
     }
     if (kind < 4.5) return mix(vec3(0.85, 0.02, 0.03), vec3(1.0, 0.09, 0.08), s);
-    if (kind < 5.5) return vec3(1.0, 0.60, 0.17);
-    return mix(vec3(0.62, 0.02, 0.03), vec3(1.0, 0.10, 0.08), s);
+    return vec3(1.0, 0.60, 0.17);
   }
 
   void main() {
@@ -421,8 +455,8 @@ const vertexShader = `
       return;
     }
     vec2 middle = vec2((cell.x + cell.y) * 0.5, (cell.z + cell.w) * 0.5);
-    bool fibrous = (kind > 3.5 && kind < 4.5) || kind > 6.5;
-    vec3 hot = kind < 2.5 ? vec3(0.62, 0.80, 0.42) : kind > 4.5 && kind < 5.5 ? vec3(1.0, 0.66, 0.22) : vec3(1.0, 0.27, 0.10);
+    bool fibrous = kind > 3.5 && kind < 4.5;
+    vec3 hot = kind < 2.5 ? vec3(0.62, 0.80, 0.42) : kind > 4.5 && kind < 5.5 ? vec3(1.0, 0.66, 0.22) : vec3(1.0, 0.08, 0.05);
     vec3 color = paint(middle.x, middle.y * 2.0 - 1.0);
     vec3 q;
 
@@ -475,10 +509,25 @@ const vertexShader = `
         float row = kind > 2.5 && kind < 3.5 ? 0.033 : 0.04;
         float near = smoothstep(7.0, 26.0, scale * row / away);
         thread = fibrous ? 1.0 - near : 0.0;
-        vec3 lit = color * level * (1.0 + 0.8 * wake) + vec3(0.12, 0.05, 0.045) * shine * depth;
+        vec3 lit = color * level * (1.0 + 0.8 * wake) + vec3(0.12, 0.01, 0.01) * shine * depth;
         lit += hot * heat * 0.8 * mix(0.5, 1.0, light);
         inkColor = lit * mix(fibrous ? 1.7 : 3.4, 1.7, near) + 0.02 * near;
+        float front = mix(-stem, 1.5, fract(time * 0.28));
+        float wave = exp(-pow((q.y - front) * 2.2, 2.0));
+        float thump = pow(0.5 + 0.5 * cos(time * 5.2), 8.0);
+        inkColor *= 1.0 + 0.9 * wave * (0.45 + 0.55 * thump) * smoothstep(${BLOOM_AT.toFixed(2)}, ${(BLOOM_AT + 4).toFixed(2)}, clock);
       #endif
+    #endif
+
+    #ifdef SOLID
+      float mine = step(0.0, petal) * step(abs(petal - shed.x), 0.5);
+      float drift = ease(clamp((shed.y - fract(life.z * 13.7) * 0.4) / 0.6, 0.0, 1.0)) * mine;
+      q = mix(q, vec3(q.x * 1.9, -stem + 0.05, q.z * 1.9), drift);
+      q.y += drift * (1.0 - drift) * (0.6 + 0.4 * life.z) + 0.03 * sin(time * 1.3 + life.z * 6.28) * drift;
+      strength *= 1.0 - smoothstep(0.55, 0.95, drift) * mine;
+      float lift = dissolve * dissolve;
+      q += lift * vec3(0.8 * sin(life.z * 40.0), 1.0 + 2.2 * life.z, 0.8 * cos(life.z * 31.0));
+      strength *= 1.0 - smoothstep(0.15, 1.0, dissolve);
     #endif
 
     height = q.y + stem;

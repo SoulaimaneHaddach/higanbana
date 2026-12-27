@@ -49,24 +49,6 @@ export class Umbel {
       })),
     }));
 
-    const wild = random(seed + 5);
-    const amid = (from, to) => from + (to - from) * wild();
-    this.roots = Array.from({ length: 11 }, (_, i) => ({
-      azimuth: ((i + amid(-0.3, 0.3)) / 11) * Math.PI * 2,
-      length: amid(0.75, 1.4),
-      thick: amid(0.026, 0.036),
-      bend: amid(-0.55, 0.55),
-      wave: amid(4, 7),
-      phase: amid(0, 6.28),
-      lift: amid(0.03, 0.09),
-      hairs: [0.3, 0.52, 0.72].map((at, j) => ({
-        at: at + amid(-0.07, 0.07),
-        turn: (((i + j) % 2) * 2 - 1) * amid(0.5, 1),
-        length: amid(0.22, 0.46),
-        bend: amid(-0.6, 0.6),
-      })),
-    }));
-
     this.allocate();
     this.update(0);
   }
@@ -130,43 +112,6 @@ export class Umbel {
       this.writeFloret(f, open, since);
     }
     this.writeBracts(bloom);
-    if (this.stem) this.writeRoots();
-  }
-
-  tube(steps, sides, place, radius, kind, item) {
-    const first = this.cursor;
-    for (let i = 0; i <= steps; i++) {
-      const s = i / steps;
-      place(Math.min(1, s + 0.01), tip);
-      place(Math.max(0, s - 0.01), p);
-      tangent.subVectors(tip, p).normalize();
-      place(s, p);
-      this.ring(p, tangent, UP, radius(s), sides);
-    }
-    this.grid(first, steps + 1, sides, true, kind, -1, item);
-  }
-
-  writeRoots() {
-    this.roots.forEach((root, i) => {
-      const thick = (s) => lerp(root.thick, 0.007, s ** 0.8);
-      const along = (s, to) => {
-        const angle = root.azimuth + root.bend * s * s + 0.13 * s * Math.sin(s * root.wave + root.phase);
-        const far = 0.062 + root.length * s * lerp(0.25, 1, smoothstep(s, 0, 0.3));
-        const arch = 0.3 * (1 - smoothstep(s, 0, 0.26)) ** 1.6 + root.lift * Math.sin(Math.PI * s) * Math.sin(s * root.wave * 1.6 + root.phase) ** 2;
-        return to.set(Math.cos(angle) * far, thick(s) + arch - this.stem, Math.sin(angle) * far);
-      };
-      this.tube(26, 6, along, thick, 'root', i);
-      for (const hair of root.hairs) {
-        along(hair.at, base);
-        const drop = base.y + this.stem;
-        const place = (s, to) => {
-          const angle = root.azimuth + root.bend * hair.at + hair.turn + hair.bend * s;
-          const height = lerp(drop, 0.012, smoothstep(s, 0, 0.7));
-          return to.set(base.x + Math.cos(angle) * hair.length * s, height - this.stem, base.z + Math.sin(angle) * hair.length * s);
-        };
-        this.tube(12, THIN, place, (s) => lerp(0.011, 0.005, s), 'hair', i + hair.at);
-      }
-    });
   }
 
   writeStem() {
@@ -174,7 +119,7 @@ export class Umbel {
     side.set(1, 0, 0);
     for (let i = 0; i <= 4; i++) {
       p.set(0, -this.stem * (1 - i / 4), 0);
-      this.ring(p, UP, side, lerp(0.1, 0.07, i / 4), ROUND);
+      this.ring(p, UP, side, [0, 0.09, 0.1, 0.085, 0.07][i], ROUND);
     }
     this.grid(first, 5, ROUND, true, 'stem');
   }

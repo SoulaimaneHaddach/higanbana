@@ -40,13 +40,14 @@ export class Drops {
   reset() {
     this.age = -1.2;
     this.ready = false;
+    this.splashed = false;
     this.place.w = 0;
     this.ring.z = -1;
   }
 
   update(dt, open) {
     if (!this.ready) {
-      if (!open) return;
+      if (!open) return false;
       this.from.copy(this.tips[Math.floor(this.rnd() * this.tips.length)]);
       this.glyph.set(...this.words[Math.floor(this.rnd() * this.words.length)].rect);
       this.ready = true;
@@ -60,7 +61,10 @@ export class Drops {
     const shown = THREE.MathUtils.smoothstep(age, 0, HANG) * Math.max(0, 1 - deep * 5);
     this.place.set(from.x, from.y - 0.5 * GRAVITY * Math.min(t, fall) ** 2 - deep * 1.5, from.z, shown);
     this.ring.set(from.x, from.z, wet > 0 ? wet : -1);
+    const splash = wet > 0 && !this.splashed;
+    this.splashed ||= wet > 0;
     if (wet > RINGS) this.reset();
+    return splash;
   }
 }
 

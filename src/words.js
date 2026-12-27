@@ -1,39 +1,46 @@
 import * as THREE from 'three';
 
-const WORDS = [
+export const WORDS = [
   'higanbana', 'hana', 'yume', 'inochi', 'aka', 'kaze', 'tsuki', 'aki', 'kioku', 'eien',
   'saikai', 'tamashii', 'omoide', 'honoo', 'tenjou', 'kokoro', 'namida', 'hoshi', 'yoru', 'sora',
   'ai', 'wakare', 'inori', 'hikari', 'jounetsu', 'negai', 'kisetsu', 'manjushage',
 ];
+export const POEM = ['aki no hi', 'higan no kaze', 'tsuki no hikari', 'omoide', 'mata aou', 'sayonara'];
+const FONT = '700 130px Baskerville, "Hoefler Text", "Times New Roman", serif';
 const WIDTH = 2048;
 const LINE = 128;
-const LINES = 8;
 
-export function wordAtlas(renderer) {
+export function wordAtlas(renderer, list) {
+  const measure = document.createElement('canvas').getContext('2d');
+  measure.font = FONT;
+  const spots = [];
+  let row = 0;
+  let x = 0;
+  for (const word of list) {
+    const width = Math.ceil(measure.measureText(word).width) + 28;
+    if (x > 0 && x + width > WIDTH) {
+      row++;
+      x = 0;
+    }
+    spots.push({ word, row, x, width });
+    x += width;
+  }
+
+  const lines = row + 1;
   const canvas = document.createElement('canvas');
   canvas.width = WIDTH;
-  canvas.height = LINE * LINES;
+  canvas.height = LINE * lines;
   const c = canvas.getContext('2d');
   c.fillStyle = '#fff';
   c.textBaseline = 'alphabetic';
-  c.font = '700 130px Baskerville, "Hoefler Text", "Times New Roman", serif';
-
-  let x = 0;
-  let line = 0;
-  const words = WORDS.map((word) => {
-    const width = Math.ceil(c.measureText(word).width) + 28;
-    if (x + width > WIDTH) {
-      x = 0;
-      line++;
-    }
-    c.fillText(word, x + 14, line * LINE + 97);
-    const rect = [x / WIDTH, line / LINES, width / WIDTH, 1 / LINES];
-    x += width;
-    return { rect, aspect: width / LINE };
+  c.font = FONT;
+  const entries = spots.map(({ word, row, x, width }) => {
+    c.fillText(word, x + 14, row * LINE + 97);
+    return { rect: [x / WIDTH, row / lines, width / WIDTH, 1 / lines], aspect: width / LINE };
   });
 
   const atlas = new THREE.CanvasTexture(canvas);
   atlas.flipY = false;
   atlas.anisotropy = renderer.capabilities.getMaxAnisotropy();
-  return { atlas, words };
+  return { atlas, entries };
 }

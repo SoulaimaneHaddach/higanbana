@@ -1,14 +1,16 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Umbel } from './umbel.js';
-import { Flower, heightAt, BLOOM_AT, BLOOM_FOR, END } from './flower.js';
+import { Flower, BLOOM_AT, BLOOM_FOR, END, LOOP } from './flower.js';
 import { Mirror } from './mirror.js';
 import { Snow } from './snow.js';
 import { Drops } from './drops.js';
+import { Sound } from './sound.js';
 
-const { clamp, damp } = THREE.MathUtils;
+const { clamp, damp, smootherstep } = THREE.MathUtils;
 const STEM = 2;
 const BLOOM_SECONDS = 3.2;
+const FADE_FOR = 3;
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const canvas = document.getElementById('scene');
@@ -22,8 +24,11 @@ try {
 }
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 
+const NIGHT = new THREE.Color('#08090a');
+const BLUE = new THREE.Color('#050914');
+const DAWN = new THREE.Color('#0f0506');
 const scene = new THREE.Scene();
-scene.background = new THREE.Color('#08090a');
+scene.background = new THREE.Color().copy(NIGHT);
 const camera = new THREE.PerspectiveCamera(32, 1, 0.05, 100);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
@@ -35,6 +40,7 @@ controls.maxPolarAngle = 1.54;
 const flower = new Flower(new Umbel({ seed: 11, stem: STEM }), renderer);
 const uniforms = flower.uniforms;
 const drops = new Drops(flower);
+const sound = new Sound();
 const mirror = new Mirror(drops.ring, -STEM, flower.reflection, drops.reflection);
 scene.add(mirror.surface, flower.object, new Snow(uniforms, STEM).object, drops.object);
 
@@ -43,6 +49,10 @@ let bloom = 0;
 let goal = 1;
 let pace = 1;
 let hurry = false;
+let rest = 0;
+let typing = '';
+let next = null;
+let fade = 0;
 const building = () => clock < END;
 
 const SHOTS = [
@@ -77,9 +87,9 @@ function tour(dt) {
     aim[k] = damp(aim[k], shot[k], visit ? 3.5 : 1.5, dt);
     const x = view[k] - aim[k];
     const slip = (speed[k] + pull * x) * dt;
-    const fade = Math.exp(-pull * dt);
-    speed[k] = (speed[k] - pull * slip) * fade;
-    view[k] = aim[k] + (x + slip) * fade;
+    const decay = Math.exp(-pull * dt);
+    speed[k] = (speed[k] - pull * slip) * decay;
+    view[k] = aim[k] + (x + slip) * decay;
   }
   frame();
 }
@@ -132,22 +142,27 @@ function visitSpot(e) {
   pointer.set(((e.clientX - box.left) / box.width) * 2 - 1, 1 - ((e.clientY - box.top) / box.height) * 2);
   const hit = flower.pick(pointer, camera, (e.pointerType === 'touch' ? 60 : 36) / box.height);
   const away = camera.position.distanceTo(hit ? hit.point : controls.target);
-  const next = CLOSE.find((d) => away > d * 1.6);
-  if (hit && next) return comeClose(hit, next);
+  const closer = CLOSE.find((d) => away > d * 1.6);
+  if (hit && closer) return comeClose(hit, closer);
   if (!hit && away > CLOSE[0] * 1.6) return press();
   angles.setFromVector3(offset.subVectors(camera.position, controls.target));
   take({ ...SHOTS.at(-1), turn: angles.theta });
 }
 
-function build() {
+function restart() {
   clock = calm ? END : 0;
   bloom = calm ? 1 : 0;
   goal = 1;
   pace = 1;
   hurry = false;
+  rest = 0;
+}
+
+function build() {
+  restart();
+  drops.reset();
   touring = true;
   visit = null;
-  drops.reset();
   Object.assign(view, SHOTS.at(calm ? -1 : 0));
   settle();
 }
@@ -157,6 +172,24 @@ function press() {
   goal = goal ? 0 : 1;
   if (calm) bloom = goal;
 }
+
+function speak(list) {
+  next = { words: list };
+}
+
+function change(dt) {
+  if (!next) return;
+  fade = Math.min(1, fade + dt / FADE_FOR);
+  if (fade < 1) return;
+  flower.setWords(next.words);
+  drops.words = flower.words;
+  next = null;
+  fade = 0;
+  restart();
+  touring = true;
+  visit = null;
+}
+
 const ARROWS = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
 const held = new Set();
 const glide = new THREE.Vector2();
@@ -183,17 +216,37 @@ function moveView(dt) {
 
 addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
+  sound.arm();
   if (e.key in ARROWS) {
     e.preventDefault();
     held.add(e.key);
     touring = false;
+    return;
+  }
+  if (e.key === 'Backspace') {
+    e.preventDefault();
+    typing = typing.slice(0, -1);
+    return;
   }
   if (e.repeat) return;
-  if (e.code === 'Space') {
+  if (e.key === 'Enter') {
+    if (typing) speak(typing.split(' ').filter(Boolean).map((w) => w.slice(0, 14)).slice(0, 16));
+    typing = '';
+  } else if (e.key === 'Escape') {
+    if (typing) typing = '';
+    else speak(null);
+  } else if (e.key === '`') {
+    sound.toggle();
+  } else if (e.key === ' ') {
     e.preventDefault();
-    press();
-  } else if (e.key.toLowerCase() === 'r') build();
+    if (!typing) press();
+    else if (!typing.endsWith(' ')) typing += ' ';
+  } else if (/^[a-z]$/i.test(e.key) && typing.length < 120) {
+    typing += e.key.toLowerCase();
+  }
 });
+
+addEventListener('pointerdown', () => sound.arm());
 
 let down = null;
 canvas.addEventListener('wheel', () => (touring = false), { passive: true });
@@ -216,6 +269,8 @@ function advance(dt) {
     bloom = clamp((clock - BLOOM_AT) / BLOOM_FOR, 0, 1);
   } else {
     bloom += clamp(goal - bloom, -dt / BLOOM_SECONDS, dt / BLOOM_SECONDS);
+    rest += dt;
+    if (!calm && !next && rest > LOOP.at + LOOP.dissolve + LOOP.gone) restart();
   }
 }
 
@@ -238,14 +293,19 @@ renderer.setAnimationLoop((now) => {
   const t = timer.getElapsed();
 
   advance(dt);
+  change(dt);
   tour(dt);
   controls.update();
   moveView(dt);
   camera.updateMatrixWorld();
 
-  flower.update(clock, bloom, calm ? 0 : t);
+  const sinking = calm ? 0 : smootherstep(rest, LOOP.at, LOOP.at + LOOP.dissolve);
+  const dissolve = Math.max(sinking, smootherstep(fade, 0, 1));
+  flower.update(clock, bloom, calm ? 0 : t, calm ? 0 : rest, dissolve);
   uniforms.reach.value = Math.hypot(camera.position.x, camera.position.y - uniforms.rise.value, camera.position.z);
-  if (!calm) drops.update(dt, bloom === 1);
+  scene.background.copy(NIGHT).lerp(BLUE, smootherstep(bloom, 0, 0.6)).lerp(DAWN, smootherstep(bloom, 0.5, 1));
+  if (!calm && drops.update(dt, bloom === 1)) sound.drop();
+  if (building() && clock > 0.6 && Math.random() < dt * 7) sound.note();
   mirror.render(renderer, camera);
   renderer.render(scene, camera);
 });
